@@ -1,0 +1,28 @@
+[Unit]
+Description=UAV onboard task (wait for KML, then start)
+# LiDAR 网口地址由 uav-lidar-ptp 的 ExecStartPre 配置，必须先于本服务完成，
+# 否则 SDK2 绑定 host_ip 失败会让进程在上电瞬间退出。
+After=local-fs.target network.target uav-lidar-ptp.service
+RequiresMountsFor=@PROJECT_DIR@
+Wants=uav-lidar-ptp.service network-online.target
+# 上电早期偶发失败（如网口仍未就绪）不应让 systemd 在 10s 内失败 5 次后放弃，
+# 否则整段飞行都没有服务在跑；这里关闭启动频率限制，持续重试到成功。
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@RUN_USER@
+SupplementaryGroups=dialout
+WorkingDirectory=@PROJECT_DIR@
+EnvironmentFile=/etc/uav-onboard.env
+ExecStart=/bin/bash "@PROJECT_DIR@/algorithm/onboard/scripts/start_onboard.sh"
+Restart=always
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=uav-onboard
+
+[Install]
+WantedBy=multi-user.target

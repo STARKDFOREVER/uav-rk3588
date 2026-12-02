@@ -1,0 +1,108 @@
+# 板载系统参数
+lidar:
+  crc_policy: mid360s_sample # 当前设备点云 CRC=0；视为未提供，不当作 CRC 校验成功
+  expected_serial: ARMCPA50034285
+  point_data_type: 1         # 实测 Cartesian High，96 点 × 14 字节 + 36 字节头 = 1380
+  frame_duration_s: 0.10     # 约 100 ms/帧，输出约 10 Hz
+  gap_factor: 2.0            # 回跳/包间大缺口仍清理半帧
+  min_range_m: 2.0
+  max_range_m: 100.0        # 截止量程，仅用于点云过滤
+  planning_range_m: 40.0    # 10% 反射率典型量程，用于规划/制动预算；并非保证探测距离
+  queue_capacity: 3
+
+# 飞控协议身份与链路
+mavlink:
+  sysid: 245                 # 板载计算机的系统 ID
+  compid: 1
+  target_system: 1           # 飞机 ID（多机时各不相同）
+  target_component: 1
+  heartbeat_hz: 1.0          # GCS 心跳频率
+  link_timeout: 3.0          # 多久收不到飞控心跳算失联（巡航中触发即报错）
+
+# 上电等待接收路径；文件出现后立即读取并校验，成功后自动启动一条任务。
+mission_input:
+  file: "missions/mission.kml" # 相对启动工作目录；开机服务固定为项目根目录
+  wait_for_file: true
+  height_mode: constant
+  constant_alt_m: 7.0        # 固定巡航高度，相对 HOME（m）
+  max_bytes: 5242880
+  max_waypoints: 2000
+mission:      #可删
+  # 切 Offboard 改由地面站/遥控器触发，板载常驻监听（不设超时），监听到 Offboard 后立即发送航点轨迹。
+  # 以下 handover_* / pre_offboard_stream_s 仅保留用于配置兼容与诊断日志，不再阻断接管。
+  handover_position_tolerance_m: 8.0
+  handover_alt_tolerance_m: 2.0
+  handover_stable_s: 1.5
+  handover_max_speed_mps: 0.3
+  wp_reach_tol: 2.0
+  pre_offboard_stream_s: 1.5
+  use_planner: true
+
+# 报文提频（协议 2.5.1，req_stream_id = 报文 ID）
+streaming:
+  request_rates: true
+  global_position_hz: 50     # GLOBAL_POSITION_INT(33)
+  attitude_hz: 100           # ATTITUDE(30)
+  extension_hz: 10           # EXTENDED_SYS_STATE(245)
+  local_position_hz: 30      # LOCAL_POSITION_NED(32)，用于标定飞控局部零点（气压漂移）
+
+# 位置采用最新真实位置+速度外推，新定位到达后更换锚点，不等第二帧。
+timing:
+  position_extrapolation_s: 0.25
+
+# 异常处理：统一进安全悬停
+failsafe:
+  gps:
+    enabled: true
+    min_fix: 6               # 0/1 无定位、2 仅 2D、3 起可用、5 RTK 浮动、6 RTK 固定
+    loss_confirm_s: 0.5      # 连续无效多久判丢星
+    rx_timeout_s: 2.0        # 收不到 GPS_RAW_INT 也按丢星处理
+  sensing:
+    enabled: true
+    timeout_s: 0.5           # 没有首帧/雷达断流/地图过期也判失效
+    drop_frames: 10          # 连续丢多少帧（10 Hz 下 ≈1 s）判感知失效
+  hold_recover_confirm_s: 2.0 # 异常全部清除后稳定多久恢复巡航
+
+# 输出形态
+output:
+  setpoint_hz: 50.0          # 2 m/s 时相邻设定点约 0.04 m
+  velocity_feedforward: true  # true = 位置 + 速度前馈 + yaw（type_mask 0x09C0）
+
+# 机体
+vehicle:
+  radius: 1.24
+  min_obstacle_gap: 1.0
+
+# 地图
+map:
+  resolution: 0.25
+  size_xy: [108.0, 108.0]    # 半宽 54 m 覆盖 8 m 滑窗偏移 + 40 m 入图及膨胀余量
+  virtual_floor_height: 3.0  # 膨胀后的机体中心高度下界，相对 HOME
+  virtual_ceiling_height: 10.0 # 膨胀后的机体中心高度上界，相对 HOME
+  map_margin_z: 3.25
+  update_range_xy: 40.0      # 按典型量程入图；不依赖 40～100 m 的远距回波完成制动
+  update_range_z: 10.0
+  obstacles_inflation: 2.25
+  local_map_margin: 10
+  recenter_margin: 8.0       # 离窗口中心 8 m 滑动
+
+# 规划器
+planner:
+  max_vel: 2.0              # m/s；EGO 轨迹速度上限
+  local_target_speed: 2.0   # m/s；局部前视点的期望通过速度
+  max_acc: 1.5              # m/s²；保证 2 m/s 绕障转弯时向心加速度有足够裕度
+  planning_horizon: 7.5     # m；2 m/s、1.5 m/s² 下理想制动距离 1.33 m，另留重规划余量
+  local_target_step: 0.5
+  local_target_max_ratio: 1.5
+  replan_period: 0.2         # 每个重规划周期前进约 1 m
+  goal_tolerance: 0.5
+  obstacle_clearance: 0.5
+  ctrl_pt_dist: 0.4          # 随速度减半，保持控制点时间尺度
+  time_forward: 1.0         # yaw 前视约 5 m
+  astar_pool: [100, 100, 100]
+
+# 外参：雷达 -> 机体
+extrinsic:
+  R: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  t: [0.0, 0.0, 0.0]
+

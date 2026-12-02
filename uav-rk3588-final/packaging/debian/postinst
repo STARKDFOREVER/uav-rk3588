@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" != "configure" ]]; then
+  exit 0
+fi
+
+# Determine service run user (prefer preserved/configured drop-in, then 'cat', else 'root').
+dropin="/etc/systemd/system/uav-onboard.service.d/user.conf"
+run_user=""
+if [[ -f "$dropin" ]]; then
+  run_user=$(awk -F= '/^[[:space:]]*User=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' "$dropin" || true)
+fi
+if [[ -z "$run_user" ]] && id cat >/dev/null 2>&1; then
+  run_user="cat"
+  mkdir -p /etc/systemd/system/uav-onboard.service.d
+  cat >"$dropin" <<EOF
+[Service]
+User=${run_user}
+EOF
+  chmod 644 "$dropin"
+fi
+if [[ -z "$run_user" ]] || ! id "$run_user" >/dev/null 2>&1; then
+  run_user="root"
+fi
+run_group=$(id -gn "$run_user")
+
+install -d -o "$run_user" -g "$run_group" -m 755 \
+  /var/log/uav-onboard \
+  /var/lib/uav-onboard \
+  /var/lib/uav-onboard/missions
+
+# Allow the onboard run user (e.g. cat) to atomically replace onboard.yaml via SFTP
+# (OnboardConfigUploader writes a temporary .part file inside /etc/uav-onboard then posix_renames).
+if [[ -d /etc/uav-onboard ]]; then
+  chown "${run_user}:${run_group}" /etc/uav-onboard
+  chmod 755 /etc/uav-onboard
+fi
+if [[ -f /etc/uav-onboard/onboard.yaml ]]; then
+  chown "${run_user}:${run_group}" /etc/uav-onboard/onboard.yaml
+  chmod 644 /etc/uav-onboard/onboard.yaml
+fi
+
+if [[ "$run_user" != "root" ]] && getent group dialout >/dev/null 2>&1; then
+  usermod -aG dialout "$run_user" || true
+fi
+
+# Migrate existing /etc/uav-onboard.env UAV_KML out of old source directory if needed.
+env_file="/etc/uav-onboard.env"
+target_kml="/var/lib/uav-onboard/missions/mission.kml"
+if [[ -f "$env_file" ]]; then
+  old_kml=$(awk -F= '/^UAV_KML=/{sub(/^UAV_KML=/, ""); print; exit}' "$env_file" || true)
+  if [[ -n "$old_kml" && "$old_kml" != "$target_kml" ]]; then
+    if [[ -f "$old_kml" && ! -f "$target_kml" ]]; then
+      install -o "$run_user" -g "$run_group" -m 644 "$old_kml" "$target_kml"
+      echo "[uav-onboard] Migrated mission KML: $old_kml -> $target_kml"
+    fi
+    if [[ "$old_kml" == /home/* || "$old_kml" == /root/* || "$old_kml" == */missions/mission.kml ]]; then
+      cp -a "$env_file" "${env_file}.pre-deb.$(date +%Y%m%d_%H%M%S)"
+      sed -i "s|^UAV_KML=.*|UAV_KML=${target_kml}|" "$env_file"
+      echo "[uav-onboard] Updated UAV_KML in $env_file -> $target_kml (old source tree can now be safely removed)"
+    fi
+  fi
+fi
+
+# Register and start/restart systemd services if systemd is PID 1.
+if [[ -d /run/systemd/system ]]; then
+  systemctl daemon-reload
+  if [[ -f "$env_file" ]]; then
+    systemctl enable uav-lidar-ptp.service uav-onboard.service
+    systemctl restart uav-lidar-ptp.service || true
+    systemctl restart uav-onboard.service || true
+    echo "[uav-onboard] Services enabled and restarted (User=${run_user})."
+    echo "[uav-onboard] Config file: /etc/uav-onboard/onboard.yaml"
+    echo "[uav-onboard] Mission KML: $target_kml"
+    echo "[uav-onboard] Logs:        /var/log/uav-onboard/latest"
+  else
+    echo "[uav-onboard] Package installed. Next, bind hardware and start services with:"
+    echo "  sudo uav-onboard-configure <run-user> <lidar-iface> <fcu-serial>"
+  fi
+fi

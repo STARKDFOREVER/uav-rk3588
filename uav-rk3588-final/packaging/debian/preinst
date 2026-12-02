@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Preserve User= from any pre-existing non-packaged /etc/systemd/system/uav-onboard.service
+# before dpkg replaces the unit file.
+if [[ "${1:-}" == "install" || "${1:-}" == "upgrade" ]]; then
+  old_unit="/etc/systemd/system/uav-onboard.service"
+  dropin="/etc/systemd/system/uav-onboard.service.d/user.conf"
+  if [[ -f "$old_unit" && ! -f "$dropin" ]]; then
+    old_user=$(awk -F= '/^[[:space:]]*User=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' "$old_unit" || true)
+    if [[ -n "$old_user" ]] && id "$old_user" >/dev/null 2>&1; then
+      mkdir -p /etc/systemd/system/uav-onboard.service.d
+      cat >"$dropin" <<EOF
+[Service]
+User=${old_user}
+EOF
+      chmod 644 "$dropin"
+      echo "[uav-onboard] Preserved existing systemd User=${old_user} in $dropin"
+    fi
+  fi
+fi

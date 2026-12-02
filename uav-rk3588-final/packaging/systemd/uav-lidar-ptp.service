@@ -1,0 +1,22 @@
+[Unit]
+Description=UAV physical lidar network and PTP maste
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/opt/uav-onboard /etc/uav-onboard
+# 网口/PTP 上电早期可能先失败，必须持续重试到成功，不能因启动频率限制而放弃。
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/uav-onboard.env
+WorkingDirectory=/opt/uav-onboard
+ExecStartPre=/bin/bash /opt/uav-onboard/bin/setup_lidar_network.sh ${UAV_LIDAR_IFACE}
+ExecStart=/usr/sbin/ptp4l -i ${UAV_LIDAR_IFACE} -f /etc/uav-onboard/ptp4l-master.conf -m
+Restart=always
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=uav-lidar-ptp
+
+[Install]
+WantedBy=multi-user.target

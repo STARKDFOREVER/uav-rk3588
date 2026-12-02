@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Configure (or update) hardware bindings and systemd run user for uav-onboard.
+set -euo pipefail
+
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+  echo "Usage: sudo uav-onboard-configure <run-user> <physical-lidar-interface> <fcu-serial-device> [mode:control|observe]" >&2
+  exit 2
+fi
+[[ $(id -u) == 0 ]] || { echo "This command requires root (use sudo)." >&2; exit 2; }
+
+run_user=$1
+lidar_iface=$2
+serial=$3
+mode=${4:-control}
+
+id "$run_user" >/dev/null
+[[ -d /sys/class/net/$lidar_iface ]] || { echo "Physical lidar interface not found: $lidar_iface" >&2; exit 2; }
+[[ $serial == /dev/* && $serial != *tcp://* ]] || { echo "Use a physical /dev/ serial path (prefer /dev/serial/by-id/...)." >&2; exit 2; }
+[[ $mode == control || $mode == observe ]] || { echo "Mode must be control or observe." >&2; exit 2; }
+[[ -x /usr/sbin/ptp4l ]] || { echo "Missing /usr/sbin/ptp4l; install linuxptp first." >&2; exit 2; }
+
+run_group=$(id -gn "$run_user")
+
+if [[ -f /etc/uav-onboard.env ]]; then
+  cp -a /etc/uav-onboard.env "/etc/uav-onboard.env.bak.$(date +%Y%m%d_%H%M%S)"
+fi
+
+cat >/etc/uav-onboard.env <<EOF
+UAV_MODE=${mode}
+UAV_SERIAL=${serial}
+UAV_BAUD=921600
+UAV_CONFIG=/etc/uav-onboard/onboard.yaml
+UAV_LIVOX_CONFIG=/etc/uav-onboard/mid360s.json
+UAV_KML=/var/lib/uav-onboard/missions/mission.kml
+UAV_LOG_DIR=/var/log/uav-onboard
+UAV_LIDAR_IFACE=${lidar_iface}
+UAV_LIDAR_IP=192.168.1.50
+UAV_LIDAR_REMOTE_IP=192.168.1.185
+EOF
+chmod 644 /etc/uav-onboard.env
+
+mkdir -p /etc/systemd/system/uav-onboard.service.d
+cat >/etc/systemd/system/uav-onboard.service.d/user.conf <<EOF
+[Service]
+User=${run_user}
+EOF
+chmod 644 /etc/systemd/system/uav-onboard.service.d/user.conf
+
+install -d -o "$run_user" -g "$run_group" -m 755 /var/log/uav-onboard /var/lib/uav-onboard /var/lib/uav-onboard/missions
+chown -R "${run_user}:${run_group}" /var/log/uav-onboard /var/lib/uav-onboard
+if [[ -d /etc/uav-onboard ]]; then
+  chown "${run_user}:${run_group}" /etc/uav-onboard
+  chmod 755 /etc/uav-onboard
+fi
+if [[ -f /etc/uav-onboard/onboard.yaml ]]; then
+  chown "${run_user}:${run_group}" /etc/uav-onboard/onboard.yaml
+  chmod 644 /etc/uav-onboard/onboard.yaml
+fi
+
+if getent group dialout >/dev/null 2>&1; then
+  usermod -aG dialout "$run_user" || true
+fi
+
+systemd-analyze verify /etc/systemd/system/uav-lidar-ptp.service /etc/systemd/system/uav-onboard.service
+systemctl daemon-reload
+systemctl enable uav-lidar-ptp.service uav-onboard.service
+systemctl restart uav-lidar-ptp.service
+systemctl restart uav-onboard.service
+
+echo "[OK] Configured and started uav-lidar-ptp.service & uav-onboard.service (User=${run_user}, IFACE=${lidar_iface}, SERIAL=${serial})."
+echo "     Config: /etc/uav-onboard/onboard.yaml"
+echo "     KML:    /var/lib/uav-onboard/missions/mission.kml"
+echo "     Logs:   /var/log/uav-onboard/latest"

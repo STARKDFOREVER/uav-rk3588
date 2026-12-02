@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" == "remove" && -d /run/systemd/system ]]; then
+  systemctl stop uav-onboard.service uav-lidar-ptp.service || true
+  systemctl disable uav-onboard.service uav-lidar-ptp.service || true
+fi
